@@ -229,7 +229,23 @@ static uint16_t in_cksum(const void *buffer, size_t bufferLen) {
     return packet;
 }
 
+- (void)setTimeout:(long)ms{
+    struct timeval tv;
+    tv.tv_sec  = 0;
+    tv.tv_usec = ms * 1E3;
+    setsockopt(CFSocketGetNative(self.socket), SOL_SOCKET, SO_SNDTIMEO, (void *)&tv, sizeof(tv));
+    int ret = setsockopt(CFSocketGetNative(self.socket), SOL_SOCKET, SO_RCVTIMEO, (void *)&tv, sizeof(tv));
+}
+
+- (void)setTTL:(int)ttl {
+    setsockopt(CFSocketGetNative(self.socket), IPPROTO_IP, IP_TTL, &ttl, sizeof(ttl));
+}
+
 - (void)sendPingWithData:(NSData *)data {
+    [self sendPingWithData:data times:1];
+}
+
+- (void)sendPingWithData:(NSData *)data times:(int)numPings {
     int                     err;
     NSData *                payload;
     NSData *                packet;
@@ -271,14 +287,16 @@ static uint16_t in_cksum(const void *buffer, size_t bufferLen) {
         bytesSent = -1;
         err = EBADF;
     } else {
-        bytesSent = sendto(
-            CFSocketGetNative(self.socket),
-            packet.bytes,
-            packet.length, 
-            0,
-            self.hostAddress.bytes, 
-            (socklen_t) self.hostAddress.length
-        );
+        for (int i = numPings; i>0; i--) {
+            bytesSent = sendto(
+                               CFSocketGetNative(self.socket),
+                               packet.bytes,
+                               packet.length,
+                               0,
+                               self.hostAddress.bytes,
+                               (socklen_t) self.hostAddress.length
+                               );
+        }
         err = 0;
         if (bytesSent < 0) {
             err = errno;
@@ -342,6 +360,19 @@ static uint16_t in_cksum(const void *buffer, size_t bufferLen) {
         }
     }
     return result;
+}
+
+- (NSString *)srcAddrInIPv4Packet:(NSData *)packet {
+    NSUInteger                  result;
+    const struct IPv4Header *   ipPtr;
+    NSString                    *msg;
+    
+    result = NSNotFound;
+    if (packet.length >= (sizeof(IPv4Header) + sizeof(ICMPHeader))) {
+        ipPtr = (const IPv4Header *) packet.bytes;
+        msg = [NSString stringWithFormat:@"%d.%d.%d.%d", ipPtr->sourceAddress[0], ipPtr->sourceAddress[1], ipPtr->sourceAddress[2], ipPtr->sourceAddress[3]];
+    }
+    return msg;
 }
 
 /*! Checks whether the specified sequence number is one we sent.
@@ -526,12 +557,9 @@ static uint16_t in_cksum(const void *buffer, size_t bufferLen) {
                 [strongDelegate simplePing:self didReceivePingResponsePacket:packet sequenceNumber:sequenceNumber];
             }
         } else {
-
-// NOTE: Patching the pod source. This call doesn't return a delegate call (SimplePingAdapter.swift didReceiveUnexpectedPacket) and it's caller doesn't release objects due to the missing delegate call.  We're commenting this out to just allow this case to fallback on the timeoutTimer functionality and it cleans up properly. It's causing a memory leak.
-            
-//            if ( (strongDelegate != nil) && [strongDelegate respondsToSelector:@selector(simplePing:didReceiveUnexpectedPacket:)] ) {
-//                [strongDelegate simplePing:self didReceiveUnexpectedPacket:packet];
-//            }
+            if ( (strongDelegate != nil) && [strongDelegate respondsToSelector:@selector(simplePing:didReceiveUnexpectedPacket:)] ) {
+                [strongDelegate simplePing:self didReceiveUnexpectedPacket:packet];
+            }
         }
     } else {
     
@@ -627,17 +655,14 @@ static void SocketReadCallback(CFSocketRef s, CFSocketCallBackType type, CFDataR
         
         // The socket will now take care of cleaning up our file descriptor.
         
-        CFSocketSetSocketFlags(self.socket, kCFSocketCloseOnInvalidate);
-               
-        if (!CFSocketGetSocketFlags(self.socket)) {
-           [self didFailWithError:[NSError errorWithDomain:NSPOSIXErrorDomain code:err userInfo:@{NSLocalizedDescriptionKey:@"Invalid socket flags"}]];
-           return;
+        CFOptionFlags flags = CFSocketGetSocketFlags(self.socket);
+        if (!(flags & kCFSocketCloseOnInvalidate)) {
+            [self didFailWithError:[NSError errorWithDomain:NSPOSIXErrorDomain
+                                                       code:err
+                                                   userInfo:@{NSLocalizedDescriptionKey: @"Close-on-invalidate flag not set"}]];
+            return;
         }
-        else if (!kCFSocketCloseOnInvalidate) {
-           [self didFailWithError:[NSError errorWithDomain:NSPOSIXErrorDomain code:err userInfo:@{NSLocalizedDescriptionKey:@"Invalid socket close"}]];
-           return;
-        }
-               
+
         fd = -1;
         
         rls = CFSocketCreateRunLoopSource(NULL, self.socket, 0);
