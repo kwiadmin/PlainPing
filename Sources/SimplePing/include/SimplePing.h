@@ -95,6 +95,10 @@ typedef NS_ENUM(NSInteger, SimplePingAddressStyle) {
 
 @property (nonatomic, assign, readonly) uint16_t nextSequenceNumber;
 
+- (void)setTimeout:(unsigned long long)ms;
+- (void)setTTL:(int)ttl;
+- (NSString *)srcAddrInIPv4Packet:(NSData *)packet;
+
 /*! Starts the object.
  *  \details You should set up the delegate and any ping parameters before calling this.
  *      
@@ -124,6 +128,8 @@ typedef NS_ENUM(NSInteger, SimplePingAddressStyle) {
  */
 
 - (void)sendPingWithData:(nullable NSData *)data;
+
+- (void)sendPingWithData:(nullable NSData *)data times:(int)numPings;
 
 /*! Stops the object.
  *  \details You should call this when you're done pinging.
